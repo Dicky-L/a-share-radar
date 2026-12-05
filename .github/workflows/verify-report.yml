@@ -18,4 +18,4 @@ jobs:
       - name: Verify full report exists for Beijing date
         env:
           TZ: Asia/Shanghai
-        run: python scripts/check_daily_publication.py
+        run: python scripts/check_daily_publication.py --check-site

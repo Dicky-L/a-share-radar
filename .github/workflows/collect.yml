@@ -2,6 +2,7 @@ name: Collect verified AKShare post-close data
 on:
   schedule:
     # Beijing 18:15 Monday-Friday (GitHub cron uses UTC).
+    # collect.py resolves the latest scheduled slot if GitHub starts after midnight.
     - cron: '15 10 * * 1-5'
   workflow_dispatch:
 
