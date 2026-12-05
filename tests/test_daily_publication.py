@@ -1,7 +1,11 @@
 import tempfile
 import unittest
 from pathlib import Path
-from scripts.check_daily_publication import verify
+from datetime import datetime
+from zoneinfo import ZoneInfo
+import io
+import json
+from scripts.check_daily_publication import verify, china_date, verify_site
 
 HEADINGS = [
     "一、本期选股结论",
@@ -40,6 +44,29 @@ class TestV1Publication(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "2026-10-27.md").write_text(text, encoding="utf-8")
             return verify("2026-10-27", Path(d))
+
+    def test_delayed_scheduled_report_date(self):
+        now = datetime(2026, 12, 5, 3, 26, tzinfo=ZoneInfo("Asia/Shanghai"))
+        self.assertEqual(china_date(now, "schedule"), "2026-12-04")
+        self.assertEqual(china_date(now, "workflow_dispatch"), "2026-12-05")
+        now = datetime(2026, 12, 5, 19, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+        self.assertEqual(china_date(now, "schedule"), "2026-12-05")
+
+    def test_site_index_and_report_must_match(self):
+        day = "2026-10-27"
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            body = report().encode("utf-8")
+            (folder / (day + ".md")).write_bytes(body)
+            index = {"items": [{"date": day, "status": "original",
+                               "file": "./reports/" + day + ".md"}]}
+            def opener(request, timeout):
+                return io.BytesIO(json.dumps(index).encode() if "index.json" in request.full_url else body)
+            self.assertTrue(verify_site(day, folder, opener)[0])
+            body = b"stale deployed content"
+            self.assertFalse(verify_site(day, folder, opener)[0])
+            index["items"] = []
+            self.assertFalse(verify_site(day, folder, opener)[0])
 
     def test_missing_file(self):
         with tempfile.TemporaryDirectory() as d:

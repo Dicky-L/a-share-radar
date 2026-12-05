@@ -4,7 +4,15 @@ This checks structure only, not source truth or trading profitability.
 """
 from __future__ import annotations
 import argparse
+import json
+import os
 import re
+import time
+from urllib.request import Request, urlopen
+if __package__:
+    from .scheduled_date import target_date
+else:
+    from scheduled_date import target_date
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -31,8 +39,11 @@ REQUIRED = (
     ("数据口径、来源与局限", r"(数据口径|来源与局限)"),
 )
 
-def china_date():
-    return datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+def china_date(now=None, event_name=None):
+    now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
+    if event_name is None:
+        event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+    return target_date(now, event_name, 18, 45)
 
 def verify(day: str, folder: Path = REPORTS):
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
@@ -87,9 +98,31 @@ def verify(day: str, folder: Path = REPORTS):
         return False, f"{path}: source hyperlinks missing"
     return True, f"{path}: passes structural V1 verification (not a truth/market data audit)"
 
+def verify_site(day, folder=REPORTS, opener=urlopen):
+    """Check deployed archive index and exact dated Markdown, not just HTTP 200."""
+    base = "https://dicky-l.github.io/a-share-radar/reports/"
+    query = "?v=" + str(time.time_ns())
+    def read(name):
+        request = Request(base + name + query, headers={"Cache-Control": "no-cache"})
+        with opener(request, timeout=10) as response:
+            return response.read()
+    try:
+        index = json.loads(read("index.json"))
+        if not any(item.get("date") == day and item.get("status") == "original"
+                   and item.get("file") == "./reports/" + day + ".md"
+                   for item in index["items"]):
+            return False, "Published archive index does not contain the original report"
+        if read(day + ".md") != (folder / (day + ".md")).read_bytes():
+            return False, "Published report differs from repository file"
+        return True, "Published archive index and report match"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return False, f"Published archive unavailable: {exc}"
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--date", default=china_date())
+    p.add_argument("--check-site", action="store_true", help="Also check the deployed Pages archive")
     p.add_argument("--reports-dir", type=Path, default=REPORTS)
     args = p.parse_args()
     ok, message = verify(args.date, args.reports_dir)
@@ -98,6 +131,17 @@ def main():
     if not ok:
         print("This check cannot create reports or send alerts. Inspect task run and connector permissions.")
         raise SystemExit(1)
+    if args.check_site:
+        for attempt in range(3):
+            ok, message = verify_site(args.date, args.reports_dir)
+            if ok:
+                print("PAGES PASS: " + message)
+                break
+            if attempt < 2:
+                time.sleep(10)
+        if not ok:
+            print("PAGES NOT VERIFIED: " + message)
+            raise SystemExit(1)
 
 if __name__ == "__main__":
     main()

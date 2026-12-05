@@ -6,7 +6,8 @@ import os
 import pathlib
 import re
 import time
-from datetime import datetime
+from datetime import date, datetime
+from scripts.scheduled_date import target_date
 from zoneinfo import ZoneInfo
 
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -50,13 +51,13 @@ def parse_quote(raw, day):
 
 def discover_codes(ak):
     errors = []
-    for label, fn in [
-        ("AKShare Tencent", ak.stock_zh_a_spot_tx),
-        ("AKShare Sina", ak.stock_zh_a_spot),
-        ("AKShare Eastmoney", ak.stock_zh_a_spot_em),
+    for label, name in [
+        ("AKShare Tencent", "stock_zh_a_spot_tx"),
+        ("AKShare Sina", "stock_zh_a_spot"),
+        ("AKShare Eastmoney", "stock_zh_a_spot_em"),
     ]:
         try:
-            df = fn()
+            df = getattr(ak, name)()
             col = "代码" if "代码" in df.columns else "code"
             codes = sorted({c for v in df[col] if (c := normal_code(v))})
             if len(codes) < 3000:
@@ -129,22 +130,35 @@ def save_snapshot(data, out=OUT):
         write(out / "latest.json", data)
     write(out / "index.json", index)
 
-def main(now=None):
+def trading_calendar(ak):
+    # AKShare renamed this API in 1.20.45. Fall back only when absent.
+    fn = getattr(ak, "calendar_trade_date_hist_sina", None)
+    if fn is None:
+        fn = ak.tool_trade_date_hist_sina
+    return fn()
+
+
+def main(now=None, day=None, event_name=None):
     import akshare as ak
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     now = (now or datetime.now(TZ)).astimezone(TZ)
-    day = now.date().isoformat()
-    if now.hour < 15 or (now.hour == 15 and now.minute < 20):
-        LOG.info("Before Shanghai 15:20; no closing snapshot yet")
+    if event_name is None:
+        event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+    day = day or target_date(now, event_name, 18, 15, weekdays=True)
+    if date.fromisoformat(day).isoformat() != day or day > now.date().isoformat():
+        raise ValueError("Invalid or future target trading date")
+    LOG.info("Target trading date: %s; execution time: %s", day, now.isoformat())
+    if day == now.date().isoformat() and (now.hour, now.minute) < (15, 20):
+        LOG.info("SKIPPED: Before Shanghai 15:20; no closing snapshot yet")
         return
-    calendar = ak.tool_trade_date_hist_sina()
+    calendar = trading_calendar(ak)
     if "trade_date" not in calendar.columns:
         raise RuntimeError("Trade calendar schema changed")
     calendar_dates = {str(x)[:10] for x in calendar["trade_date"]}
     if not calendar_dates:
         raise RuntimeError("Empty trading calendar")
     if day not in calendar_dates:
-        LOG.info("Market closed on %s; last real snapshot preserved", day)
+        LOG.info("SKIPPED: Market closed on %s; last real snapshot preserved", day)
         return
     codes, source = discover_codes(ak)
     stocks = fetch_quotes(codes, day)
@@ -169,4 +183,7 @@ def main(now=None):
     LOG.info("PUBLISHED %s, %d stocks, %0.2f 亿元", day, len(stocks), amount)
 
 if __name__ == "__main__":
-    main()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--date", help="Explicit target trading date (YYYY-MM-DD)")
+    main(day=parser.parse_args().date)
