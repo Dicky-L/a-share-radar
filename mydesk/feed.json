@@ -1,8 +1,12 @@
 {
   "schema_version": 1,
   "source": "stock",
-  "count": 40,
+  "count": 41,
   "items": [
+    {
+      "path": "reports/2026-12-07.md",
+      "revision": "fcd848e1df196aa32fa190165b45b89093bfb216"
+    },
     {
       "path": "reports/2026-11-23.md",
       "revision": "9556ff5216b2998097919af982de664ac7d33d1d"
